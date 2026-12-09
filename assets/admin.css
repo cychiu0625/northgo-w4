@@ -1005,6 +1005,12 @@ body.admin-app .panel[hidden] { display: none !important; }
 
 :focus-visible { outline: 3px solid #0b5f66; outline-offset: 2px; }
 
+.audit-row { cursor: pointer; }
+.audit-row:hover td { background: rgba(110, 212, 208, 0.12); }
+.audit-summary { white-space: normal; max-width: 28rem; }
+.audit-detail-row[hidden] { display: none; }
+.audit-detail { font-family: Consolas, "Courier New", monospace; font-size: 0.85rem; }
+
 @media (max-width: 720px) {
   body.admin-app {
     height: auto;
