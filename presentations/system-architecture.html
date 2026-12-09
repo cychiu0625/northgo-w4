@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Northgo 示範站｜系統功能架構圖</title>
+  <style>
+    :root {
+      --navy: #0a1b33;
+      --cyan: #6ed4d0;
+      --cyan-deep: #0b5f66;
+      --muted: #3e5168;
+      --line: #d5e0ea;
+      --bg: #e7eef5;
+      --card: #ffffff;
+      --ink: #0a1b33;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(900px 420px at 100% -10%, rgba(110, 212, 208, 0.35), transparent 60%),
+        var(--bg);
+      font-family: "Segoe UI", "Microsoft JhengHei", sans-serif;
+      line-height: 1.55;
+    }
+
+    .page {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 2.2rem 1.25rem 3rem;
+    }
+
+    header.hero {
+      display: grid;
+      gap: 0.4rem;
+      margin-bottom: 1.4rem;
+    }
+
+    .eyebrow {
+      margin: 0;
+      color: var(--cyan-deep);
+      font-size: 0.82rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: clamp(1.7rem, 3vw, 2.3rem);
+      line-height: 1.2;
+      letter-spacing: -0.02em;
+    }
+
+    .lead {
+      margin: 0.35rem 0 0;
+      max-width: 46rem;
+      color: var(--muted);
+    }
+
+    .stack {
+      display: grid;
+      gap: 0.55rem;
+    }
+
+    .layer {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(10, 27, 51, 0.05);
+    }
+
+    .layer-head {
+      display: flex;
+      gap: 0.9rem;
+      align-items: baseline;
+      padding: 0.85rem 1.1rem 0.75rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .layer-no {
+      font-variant-numeric: tabular-nums;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      color: var(--cyan-deep);
+    }
+
+    .layer h2 {
+      margin: 0;
+      font-size: 1.15rem;
+    }
+
+    .layer-role {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+
+    .layer-body {
+      padding: 0.95rem 1rem 1.05rem;
+      display: grid;
+      gap: 0.8rem;
+    }
+
+    .group-label {
+      margin: 0.15rem 0 0.45rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--cyan-deep);
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+      gap: 0.65rem;
+    }
+
+    .card {
+      margin: 0;
+      padding: 0.75rem 0.8rem 0.8rem;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: #f8fbfc;
+      border-top: 3px solid var(--cyan);
+    }
+
+    .card h3 {
+      margin: 0 0 0.25rem;
+      font-size: 0.98rem;
+    }
+
+    .card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.86rem;
+    }
+
+    .layer-app { background: #f3fbfb; }
+    .layer-app .card { background: #fff; border-top-color: var(--cyan-deep); }
+
+    .layer-base { background: #eef6f4; }
+    .layer-base .layer-head { background: #e5f3f1; }
+    .layer-base .card { background: #fff; border-top-color: #1d7a62; }
+
+    .layer-infra {
+      background: var(--navy);
+      color: #fff;
+      border-color: var(--navy);
+    }
+
+    .layer-infra .layer-head { border-bottom-color: rgba(255, 255, 255, 0.12); }
+    .layer-infra .layer-no,
+    .layer-infra .group-label { color: var(--cyan); }
+    .layer-infra .layer-role { color: rgba(255, 255, 255, 0.72); }
+    .layer-infra .card {
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(255, 255, 255, 0.14);
+      border-top-color: var(--cyan);
+      color: #fff;
+    }
+    .layer-infra .card p { color: rgba(255, 255, 255, 0.78); }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.55rem;
+    }
+
+    .chip {
+      padding: 0.12rem 0.45rem;
+      border-radius: 999px;
+      background: rgba(110, 212, 208, 0.16);
+      color: var(--cyan);
+      font-size: 0.75rem;
+      font-family: Consolas, "Cascadia Mono", monospace;
+    }
+
+    .flow {
+      display: flex;
+      justify-content: center;
+      color: var(--cyan-deep);
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+
+    .flow span::before {
+      content: "↓ ";
+    }
+
+    footer.note {
+      margin-top: 1.1rem;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    @media (max-width: 720px) {
+      .layer-role { margin-left: 0; display: block; width: 100%; }
+      .layer-head { flex-wrap: wrap; }
+    }
+
+    @media print {
+      body { background: #fff; }
+      .page { max-width: none; }
+      .layer { break-inside: avoid; box-shadow: none; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <p class="eyebrow">NORTHGO 示範站</p>
+      <h1>系統功能架構圖</h1>
+      <p class="lead">由上到下四層。上面的人看得到、點得到；愈往下愈是共用能力和存放資料的地方。方框只列目前程式裡真的有做的功能。</p>
+    </header>
+
+    <div class="stack">
+      <section class="layer" aria-labelledby="layer-ui">
+        <div class="layer-head">
+          <span class="layer-no">01</span>
+          <h2 id="layer-ui">前端畫面</h2>
+          <span class="layer-role">人直接操作的頁面</span>
+        </div>
+        <div class="layer-body">
+          <div>
+            <p class="group-label">訪客</p>
+            <div class="cards">
+              <article class="card">
+                <h3>四語靜態官網</h3>
+                <p>英文、繁中、日文、越南文。每種語言有首頁、關於我們，以及貨運、專案、倉儲、船務四個服務頁。</p>
+              </article>
+              <article class="card">
+                <h3>聯絡我們與詢價表單</h3>
+                <p>填姓名、公司、Email、電話、國家、服務與留言。送出前先在瀏覽器檢查必填。</p>
+              </article>
+              <article class="card">
+                <h3>據點頁</h3>
+                <p>獨立的辦公室據點頁，可切換四種語言，並連回聯絡我們。</p>
+              </article>
+              <article class="card">
+                <h3>網站地圖</h3>
+                <p>給人看的地圖頁、樹狀地圖，以及給搜尋引擎的 sitemap.xml。</p>
+              </article>
+              <article class="card">
+                <h3>已發布動態頁</h3>
+                <p>網址像 /zh-tw/pages/某一段 slug。只有狀態是已發布的頁面訪客才看得到。</p>
+              </article>
+            </div>
+          </div>
+          <div>
+            <p class="group-label">後台</p>
+            <div class="cards">
+              <article class="card">
+                <h3>登入與登出</h3>
+                <p>帳號密碼登入。登入後進後台；登出會清掉這次登入。</p>
+              </article>
+              <article class="card">
+                <h3>客戶詢問</h3>
+                <p>搜尋、依狀態篩選、分頁。可新增、修改、改成新進／已讀／已封存，或刪除。</p>
+              </article>
+              <article class="card">
+                <h3>網站文案</h3>
+                <p>依語系改首頁、關於、服務與聯絡我們上可編輯的文字，並可開前台預覽。</p>
+              </article>
+              <article class="card">
+                <h3>媒體庫</h3>
+                <p>上傳圖片、看清單、複製網址、刪除。接受 jpg、png、webp、gif。</p>
+              </article>
+              <article class="card">
+                <h3>動態頁面</h3>
+                <p>新增、修改、刪除。可存草稿或發布，並指定網址代稱和封面圖。</p>
+              </article>
+              <article class="card">
+                <h3>我的帳號</h3>
+                <p>登入者改自己的顯示名稱、密碼和頭像。編輯者也能用這一頁。</p>
+              </article>
+              <article class="card">
+                <h3>使用者</h3>
+                <p>僅管理者。建立帳號、指定管理者或編輯者、改密碼與頭像、刪除帳號。</p>
+              </article>
+              <article class="card">
+                <h3>選單管理</h3>
+                <p>僅管理者。調整左側功能樹的群組、排序、是否顯示、是否只給管理者。</p>
+              </article>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <p class="flow"><span>畫面把工作交給下面的應用服務</span></p>
+
+      <section class="layer layer-app" aria-labelledby="layer-app">
+        <div class="layer-head">
+          <span class="layer-no">02</span>
+          <h2 id="layer-app">應用服務</h2>
+          <span class="layer-role">完成一件業務的流程</span>
+        </div>
+        <div class="layer-body">
+          <div class="cards">
+            <article class="card">
+              <h3>詢價收件</h3>
+              <p>收下聯絡表單，檢查通過後寫進詢價紀錄，狀態從「新進」開始。</p>
+            </article>
+            <article class="card">
+              <h3>詢價管理</h3>
+              <p>後台列出、新增、整筆修改、只改狀態，或刪除一筆詢價。</p>
+            </article>
+            <article class="card">
+              <h3>文案讀取與覆寫</h3>
+              <p>前台讀某語系改過的文字並套上頁面；後台儲存時只接受允許的欄位。</p>
+            </article>
+            <article class="card">
+              <h3>媒體上傳與讀取</h3>
+              <p>後台上傳或刪除圖片。訪客和後台都用 /media/ 網址看圖。</p>
+            </article>
+            <article class="card">
+              <h3>動態頁發布</h3>
+              <p>依語系和網址代稱管理頁面。公開網址只回傳已發布的那一頁。</p>
+            </article>
+            <article class="card">
+              <h3>帳號與個人資料</h3>
+              <p>管理者管全部帳號。每個人只能改自己的顯示名稱、密碼和頭像，並記錄最後登入時間。</p>
+            </article>
+            <article class="card">
+              <h3>後台選單</h3>
+              <p>維護功能樹。編輯者看不到「只給管理者」的項目。「選單管理」本身不能刪掉或關掉。</p>
+            </article>
+            <article class="card">
+              <h3>靜態官網組版</h3>
+              <p>建置時把全站文案編成四語頁面、預設文案檔、網站地圖和 robots.txt。不是線上即時的 API。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <p class="flow"><span>業務流程共用下面的基礎能力</span></p>
+
+      <section class="layer layer-base" aria-labelledby="layer-base">
+        <div class="layer-head">
+          <span class="layer-no">03</span>
+          <h2 id="layer-base">基礎服務</h2>
+          <span class="layer-role">多項功能一起用的檢查與登入</span>
+        </div>
+        <div class="layer-body">
+          <div class="cards">
+            <article class="card">
+              <h3>身份驗證與工作階段</h3>
+              <p>密碼經 PBKDF2 雜湊後才存。登入發 7 天的 HttpOnly cookie，資料庫只留權杖的雜湊。環境變數可建立或同步第一位管理者。</p>
+            </article>
+            <article class="card">
+              <h3>角色授權</h3>
+              <p>角色只有管理者和編輯者。使用者與選單的新增、修改、刪除只放行管理者。</p>
+            </article>
+            <article class="card">
+              <h3>同源與請求大小</h3>
+              <p>會改資料的請求要來自同一個網站。內文超過約 2 萬字就拒絕。</p>
+            </article>
+            <article class="card">
+              <h3>詢價格式檢查</h3>
+              <p>檢查必填、Email、電話長度、國家是否在清單內、服務代碼，以及訪客是否勾同意條款。</p>
+            </article>
+            <article class="card">
+              <h3>蜜罐與送出頻率</h3>
+              <p>機器人若填了隱藏欄位，假裝收件成功但不入庫。同一個來源 10 分鐘內最多收 8 筆。</p>
+            </article>
+            <article class="card">
+              <h3>圖片格式與大小</h3>
+              <p>只收四種圖片，單檔最大 2MB。頭像和媒體庫走同一套檢查。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <p class="flow"><span>最後才碰到實際運行與存放的地方</span></p>
+
+      <section class="layer layer-infra" aria-labelledby="layer-infra">
+        <div class="layer-head">
+          <span class="layer-no">04</span>
+          <h2 id="layer-infra">基礎設施</h2>
+          <span class="layer-role">程式跑在哪、資料放在哪</span>
+        </div>
+        <div class="layer-body">
+          <div class="cards">
+            <article class="card">
+              <h3>Cloudflare Workers</h3>
+              <p>所有網址進 src/worker.js 這一個入口，再分流到 API、後台或靜態頁。</p>
+            </article>
+            <article class="card">
+              <h3>靜態資源 ASSETS</h3>
+              <p>dist 裡的網頁、樣式、前台與後台腳本，以及國家清單、可編輯欄位和預設文案。</p>
+            </article>
+            <article class="card">
+              <h3>D1 資料庫</h3>
+              <p>關聯資料都在 northgo-w4 這個資料庫。圖片檔本身不放這裡。</p>
+              <div class="chips">
+                <span class="chip">enquiries</span>
+                <span class="chip">admins</span>
+                <span class="chip">sessions</span>
+                <span class="chip">content_overrides</span>
+                <span class="chip">media_assets</span>
+                <span class="chip">cms_pages</span>
+                <span class="chip">admin_menus</span>
+              </div>
+            </article>
+            <article class="card">
+              <h3>R2 儲存桶</h3>
+              <p>northgo-w4-media 存圖片檔。資料庫的 media_assets 只記檔名、類型、大小和上傳者。</p>
+            </article>
+            <article class="card">
+              <h3>環境密鑰</h3>
+              <p>ADMIN_USERNAME、ADMIN_PASSWORD 用來建立管理者。IP_HASH_SALT 用來把來源地址先雜湊再計次，不把原地址存進詢價。</p>
+            </article>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <footer class="note">
+      依據 content/site.js、build.mjs、src/worker.js、src/auth.mjs、src/validate-enquiry.mjs，以及 migrations 0001 到 0004。
+    </footer>
+  </main>
+</body>
+</html>
