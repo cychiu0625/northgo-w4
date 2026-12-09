@@ -33,7 +33,27 @@
     media: "媒體",
     pages: "動態頁面",
     users: "使用者",
-    menus: "選單管理"
+    menus: "選單管理",
+    audit: "操作記錄"
+  };
+  var AUDIT_ACTION_LABEL = {
+    login: "登入",
+    logout: "登出",
+    create: "新增",
+    update: "修改",
+    delete: "刪除",
+    status: "改狀態",
+    upload: "上傳"
+  };
+  var AUDIT_RESOURCE_LABEL = {
+    session: "登入階段",
+    enquiry: "客戶詢問",
+    content: "網站內容",
+    media: "媒體",
+    page: "動態頁面",
+    user: "使用者",
+    menu: "選單",
+    profile: "我的帳號"
   };
   var PANEL_TARGETS = Object.keys(PANEL_LABELS);
   var MENU_KIND_LABEL = { group: "群組", item: "功能" };
@@ -80,6 +100,9 @@
   var pages = [];
   var users = [];
   var menuRows = [];
+  var auditLogs = [];
+  var auditTotal = 0;
+  var auditPage = 1;
   var activeTarget = "enquiries";
   var explorerOpen = {};
   var menuTreeOpen = {};
@@ -135,6 +158,13 @@
   var userColPanel = document.getElementById("user-col-panel");
   var userColumnsBtn = document.getElementById("user-columns");
   var userReloadBtn = document.getElementById("user-reload");
+  var auditList = document.getElementById("audit-list");
+  var auditPager = document.getElementById("audit-pager");
+  var auditSearch = document.getElementById("audit-search");
+  var auditAction = document.getElementById("audit-action");
+  var auditResource = document.getElementById("audit-resource");
+  var auditPageSize = document.getElementById("audit-page-size");
+  var auditReloadBtn = document.getElementById("audit-reload");
   var explorerTree = document.getElementById("explorer-tree");
   var workspaceTitle = document.getElementById("workspace-title");
   var explorerToggle = document.getElementById("explorer-toggle");
@@ -178,6 +208,7 @@
       { id: -3, parentId: -10, label: "媒體", kind: "item", target: "media", sortOrder: 30, adminOnly: false, enabled: true, locked: false },
       { id: -4, parentId: -10, label: "動態頁面", kind: "item", target: "pages", sortOrder: 40, adminOnly: false, enabled: true, locked: false },
       { id: -5, parentId: -11, label: "使用者", kind: "item", target: "users", sortOrder: 10, adminOnly: true, enabled: true, locked: false },
+      { id: -7, parentId: -11, label: "操作記錄", kind: "item", target: "audit", sortOrder: 15, adminOnly: true, enabled: true, locked: false },
       { id: -6, parentId: -11, label: "選單管理", kind: "item", target: "menus", sortOrder: 20, adminOnly: true, enabled: true, locked: true }
     ];
   }
@@ -1156,6 +1187,107 @@
     });
   }
 
+  function auditActorText(row) {
+    if (row.actorType === "public") return "前台訪客";
+    var role = roleLabel[row.actorRole] || row.actorRole || "";
+    var name = row.actorName || "未知帳號";
+    return role ? name + "（" + role + "）" : name;
+  }
+
+  function formatAuditDetail(detail) {
+    if (detail == null || detail === "") return "沒有更多內容。";
+    if (typeof detail === "string") return detail;
+    try { return JSON.stringify(detail, null, 2); } catch (err) { return "沒有更多內容。"; }
+  }
+
+  function auditQuery() {
+    var params = new URLSearchParams();
+    params.set("page", String(auditPage || 1));
+    params.set("pageSize", String(Number(auditPageSize && auditPageSize.value) || 20));
+    var q = ((auditSearch && auditSearch.value) || "").trim();
+    var action = auditAction ? auditAction.value : "";
+    var resource = auditResource ? auditResource.value : "";
+    if (q) params.set("q", q);
+    if (action) params.set("action", action);
+    if (resource) params.set("resource", resource);
+    return "/api/admin/audit?" + params.toString();
+  }
+
+  function renderAudit() {
+    if (!auditList) return;
+    var pageSize = Number(auditPageSize && auditPageSize.value) || 20;
+    var shown = renderPager(auditPager, auditTotal, auditPage, pageSize, function (next) {
+      auditPage = next;
+      loadAudit();
+    });
+    if (shown !== auditPage) {
+      auditPage = shown;
+      loadAudit();
+      return;
+    }
+    auditList.textContent = "";
+    if (!auditLogs.length) {
+      auditList.appendChild(el("p", "muted", auditTotal ? "這一頁沒有記錄。" : "目前沒有操作記錄。"));
+      return;
+    }
+    var table = el("table", "grid");
+    var head = el("tr");
+    ["時間", "操作者", "動作", "對象", "摘要"].forEach(function (label) {
+      head.appendChild(el("th", "", label));
+    });
+    table.appendChild(head);
+    auditLogs.forEach(function (row) {
+      var tr = el("tr", "audit-row");
+      tr.tabIndex = 0;
+      tr.title = "點一下看詳細內容";
+      tr.setAttribute("aria-expanded", "false");
+      tr.appendChild(el("td", "", formatWhen(row.createdAt)));
+      tr.appendChild(el("td", "", auditActorText(row)));
+      tr.appendChild(el("td", "", AUDIT_ACTION_LABEL[row.action] || row.action || ""));
+      var resource = AUDIT_RESOURCE_LABEL[row.resource] || row.resource || "";
+      if (row.resourceId) resource += " #" + row.resourceId;
+      tr.appendChild(el("td", "", resource));
+      tr.appendChild(el("td", "audit-summary", row.summary || ""));
+      var detailRow = el("tr", "audit-detail-row");
+      detailRow.hidden = true;
+      var detailCell = el("td");
+      detailCell.colSpan = 5;
+      var pre = el("pre", "enquiry-message audit-detail");
+      pre.textContent = formatAuditDetail(row.detail);
+      detailCell.appendChild(pre);
+      detailRow.appendChild(detailCell);
+      function toggleDetail() {
+        var willOpen = detailRow.hidden;
+        detailRow.hidden = !willOpen;
+        tr.setAttribute("aria-expanded", willOpen ? "true" : "false");
+      }
+      tr.addEventListener("click", toggleDetail);
+      tr.addEventListener("keydown", function (event) {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          toggleDetail();
+        }
+      });
+      table.appendChild(tr);
+      table.appendChild(detailRow);
+    });
+    auditList.appendChild(table);
+  }
+
+  function loadAudit() {
+    if (me.role !== "admin" || !auditList) return;
+    auditList.textContent = "讀取中";
+    api(auditQuery()).then(function (data) {
+      auditLogs = data.logs || [];
+      auditTotal = Number(data.total) || 0;
+      if (data.page) auditPage = data.page;
+      renderAudit();
+    }).catch(function () {
+      if (auditPager) auditPager.textContent = "";
+      auditList.textContent = "操作記錄讀取失敗。";
+    });
+  }
+
   function uploadAvatarIfNeeded(form, userId) {
     var fileInput = form.querySelector("[name=avatarFile]");
     var file = fileInput && fileInput.files && fileInput.files[0];
@@ -1351,6 +1483,7 @@
     if (opts.history !== "none") syncUrl(target, opts.history === "replace" ? "replace" : "push");
     else syncDocumentTitle(target);
     renderTree();
+    if (target === "audit") loadAudit();
     return true;
   }
 
@@ -2058,6 +2191,34 @@
   }
   if (userReloadBtn) userReloadBtn.addEventListener("click", loadUsers);
   bindColSettingsToggle(userColumnsBtn, userColPanel);
+
+  if (auditSearch) {
+    auditSearch.addEventListener("input", function () {
+      debounce("audit", function () {
+        auditPage = 1;
+        loadAudit();
+      });
+    });
+  }
+  if (auditAction) {
+    auditAction.addEventListener("change", function () {
+      auditPage = 1;
+      loadAudit();
+    });
+  }
+  if (auditResource) {
+    auditResource.addEventListener("change", function () {
+      auditPage = 1;
+      loadAudit();
+    });
+  }
+  if (auditPageSize) {
+    auditPageSize.addEventListener("change", function () {
+      auditPage = 1;
+      loadAudit();
+    });
+  }
+  if (auditReloadBtn) auditReloadBtn.addEventListener("click", function () { loadAudit(); });
 
   if (profileEditBtn) {
     profileEditBtn.addEventListener("click", function () {

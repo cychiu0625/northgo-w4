@@ -13,7 +13,7 @@ const LOCALES = ["en", "zh-tw", "ja", "vi"];
 const ROLES = new Set(["admin", "editor"]);
 const PAGE_STATUSES = new Set(["draft", "published"]);
 const MENU_KINDS = new Set(["group", "item"]);
-const MENU_TARGETS = new Set(["enquiries", "content", "media", "pages", "users", "menus"]);
+const MENU_TARGETS = new Set(["enquiries", "content", "media", "pages", "users", "menus", "audit"]);
 const MENU_LOCK_TARGET = "menus";
 const MENU_MAX_DEPTH = 4;
 const MEDIA_TYPES = {
@@ -22,6 +22,12 @@ const MEDIA_TYPES = {
   "image/webp": "webp",
   "image/gif": "gif"
 };
+const AUDIT_DETAIL_MAX = 2000;
+const AUDIT_ACTIONS = new Set(["login", "logout", "create", "update", "delete", "status", "upload"]);
+const AUDIT_RESOURCES = new Set(["session", "enquiry", "content", "media", "page", "user", "menu", "profile"]);
+const AUDIT_PAGE_SIZES = new Set([10, 20, 50, 100]);
+const ENQUIRY_STATUS_LABEL = { new: "新進", read: "已讀", archived: "已封存" };
+const ROLE_LABEL = { admin: "管理者", editor: "編輯者" };
 const LOCALE_PREFIX = { en: "", "zh-tw": "/zh-tw", ja: "/ja", vi: "/vi" };
 const LOCALE_HTML = { en: "en", "zh-tw": "zh-Hant", ja: "ja", vi: "vi" };
 
@@ -185,6 +191,146 @@ function cleanText(value, max) {
   return String(value ?? "").replace(/[\u0000-\u001F\u007F]/g, "").trim().slice(0, max || 4000);
 }
 
+function personLabel(row) {
+  const source = row || {};
+  const first = source.firstName || source.first_name || "";
+  const last = source.lastName || source.last_name || "";
+  const name = (first + " " + last).trim();
+  const company = source.company || "";
+  if (name && company) return name + " / " + company;
+  return name || company || "詢問";
+}
+
+function enquiryAuditDetail(row) {
+  const source = row || {};
+  return {
+    locale: source.locale || "",
+    name: personLabel(source),
+    email: source.email || "",
+    status: source.status || "new",
+    services: source.services || []
+  };
+}
+
+function auditDetailText(detail) {
+  if (detail == null || detail === "") return "";
+  let text = "";
+  try {
+    text = typeof detail === "string" ? detail : JSON.stringify(detail);
+  } catch (err) {
+    return "";
+  }
+  if (text.length <= AUDIT_DETAIL_MAX) return text;
+  return text.slice(0, AUDIT_DETAIL_MAX);
+}
+
+function mapAudit(row) {
+  let detail = row.detail || "";
+  if (detail) {
+    try { detail = JSON.parse(detail); } catch (err) { /* 保留原文 */ }
+  }
+  return {
+    id: row.id,
+    actorType: row.actor_type,
+    adminId: row.admin_id,
+    actorName: row.actor_name || "",
+    actorRole: row.actor_role || "",
+    action: row.action,
+    resource: row.resource,
+    resourceId: row.resource_id || "",
+    summary: row.summary || "",
+    detail: detail,
+    createdAt: row.created_at
+  };
+}
+
+async function recordAudit(env, request, actor, event) {
+  try {
+    const eventValue = event || {};
+    const admin = actor && actor.id ? actor : null;
+    const actorType = eventValue.actorType || (admin ? "admin" : "public");
+    let actorName = eventValue.actorName != null ? cleanText(eventValue.actorName, 80) : "";
+    if (!actorName) actorName = admin ? cleanText(admin.username || "", 80) : "前台訪客";
+    const actorRole = eventValue.actorRole != null
+      ? cleanText(eventValue.actorRole, 40)
+      : (admin ? cleanText(admin.role || "", 40) : "");
+    const hash = request ? await ipHash(request, env) : "";
+    await env.DB.prepare(
+      "INSERT INTO audit_logs (actor_type, admin_id, actor_name, actor_role, action, resource, resource_id, summary, detail, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).bind(
+      actorType,
+      admin ? Number(admin.id) : null,
+      actorName,
+      actorRole,
+      cleanText(eventValue.action, 40),
+      cleanText(eventValue.resource, 40),
+      eventValue.resourceId == null ? "" : cleanText(String(eventValue.resourceId), 80),
+      cleanText(eventValue.summary || "", 240),
+      auditDetailText(eventValue.detail),
+      hash,
+      Date.now()
+    ).run();
+  } catch (err) {
+    // 記錄失敗不影響原本的操作。
+  }
+}
+
+function likePattern(value) {
+  return "%" + cleanText(value, 80).replace(/[\\%_]/g, function (char) { return "\\" + char; }) + "%";
+}
+
+function bindAll(statement, values) {
+  return values.length ? statement.bind(...values) : statement;
+}
+
+async function listAudit(env, url) {
+  const params = url.searchParams;
+  const action = params.get("action") || "";
+  const resource = params.get("resource") || "";
+  if (action && !AUDIT_ACTIONS.has(action)) return json({ ok: false, error: "action" }, 400);
+  if (resource && !AUDIT_RESOURCES.has(resource)) return json({ ok: false, error: "resource" }, 400);
+  const pageSizeRaw = Number(params.get("pageSize") || 20);
+  const pageSize = AUDIT_PAGE_SIZES.has(pageSizeRaw) ? pageSizeRaw : 20;
+  let page = Number(params.get("page") || 1);
+  if (!Number.isInteger(page) || page < 1) page = 1;
+  if (page > 100000) page = 100000;
+  const where = [];
+  const binds = [];
+  if (action) {
+    where.push("action = ?");
+    binds.push(action);
+  }
+  if (resource) {
+    where.push("resource = ?");
+    binds.push(resource);
+  }
+  const q = cleanText(params.get("q") || "", 80);
+  if (q) {
+    const pattern = likePattern(q);
+    where.push("(actor_name LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\' OR resource_id LIKE ? ESCAPE '\\')");
+    binds.push(pattern, pattern, pattern);
+  }
+  const clause = where.length ? " WHERE " + where.join(" AND ") : "";
+  const countRow = await bindAll(
+    env.DB.prepare("SELECT COUNT(*) AS n FROM audit_logs" + clause),
+    binds
+  ).first();
+  const total = countRow ? Number(countRow.n) : 0;
+  const rows = await bindAll(
+    env.DB.prepare(
+      "SELECT id, actor_type, admin_id, actor_name, actor_role, action, resource, resource_id, summary, detail, created_at FROM audit_logs" +
+      clause + " ORDER BY id DESC LIMIT ? OFFSET ?"
+    ),
+    binds.concat([pageSize, (page - 1) * pageSize])
+  ).all();
+  return json({
+    logs: (rows.results || []).map(mapAudit),
+    total: total,
+    page: page,
+    pageSize: pageSize
+  });
+}
+
 function normalizeSlug(value) {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
 }
@@ -247,22 +393,37 @@ async function updateEnquiry(env, id, row) {
   return existing;
 }
 
-async function createAdminEnquiry(request, env) {
+async function createAdminEnquiry(request, env, admin) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
   const checked = validateEnquiry(parsed.value, await countries(request, env), { admin: true });
   if (!checked.ok) return json({ ok: false, error: "validation", fields: checked.fields }, 400);
-  await insertEnquiry(env, checked.enquiry, "");
+  const inserted = await insertEnquiry(env, checked.enquiry, "");
+  await recordAudit(env, request, admin, {
+    action: "create",
+    resource: "enquiry",
+    resourceId: inserted && inserted.meta ? inserted.meta.last_row_id : "",
+    summary: "新增詢問：" + personLabel(checked.enquiry),
+    detail: enquiryAuditDetail(checked.enquiry)
+  });
   return json({ ok: true }, 201);
 }
 
-async function putAdminEnquiry(request, env, id) {
+async function putAdminEnquiry(request, env, admin, id) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false, error: parsed.error }, 400);
   const checked = validateEnquiry(parsed.value, await countries(request, env), { admin: true });
   if (!checked.ok) return json({ ok: false, error: "validation", fields: checked.fields }, 400);
   const updated = await updateEnquiry(env, id, checked.enquiry);
   if (!updated) return json({ ok: false, error: "not-found" }, 404);
+  const statusLabel = ENQUIRY_STATUS_LABEL[checked.enquiry.status] || checked.enquiry.status;
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "enquiry",
+    resourceId: id,
+    summary: "修改詢問：" + personLabel(checked.enquiry) + "（" + statusLabel + "）",
+    detail: enquiryAuditDetail(checked.enquiry)
+  });
   return json({ ok: true });
 }
 
@@ -290,7 +451,16 @@ async function postEnquiry(request, env) {
   }
   const row = checked.enquiry;
   row.status = "new";
-  await insertEnquiry(env, row, hash);
+  const inserted = await insertEnquiry(env, row, hash);
+  await recordAudit(env, request, null, {
+    actorType: "public",
+    actorName: "前台訪客",
+    action: "create",
+    resource: "enquiry",
+    resourceId: inserted && inserted.meta ? inserted.meta.last_row_id : "",
+    summary: "前台送出詢問：" + personLabel(row),
+    detail: enquiryAuditDetail(row)
+  });
   if (jsonResponse) return json({ ok: true }, 201);
   return html(resultPage(true, backLink(request)), 201);
 }
@@ -302,7 +472,9 @@ async function postLogin(request, env) {
   if (parsed.error) return json({ ok: false }, 400);
   const username = String(parsed.value.username || "").trim();
   const password = String(parsed.value.password || "");
-  const admin = await env.DB.prepare("SELECT id, password_hash FROM admins WHERE username = ?").bind(username).first();
+  const admin = await env.DB.prepare(
+    "SELECT id, username, role, password_hash FROM admins WHERE username = ?"
+  ).bind(username).first();
   const stored = admin ? admin.password_hash : "pbkdf2$100000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
   const match = admin ? await verifyPassword(password, stored) : false;
   if (!admin) await verifyPassword(password, stored);
@@ -312,15 +484,32 @@ async function postLogin(request, env) {
   }
   await env.DB.prepare("UPDATE admins SET last_login_at = ? WHERE id = ?").bind(Date.now(), admin.id).run();
   const cookie = await startSession(request, env, admin.id);
+  await recordAudit(env, request, { id: admin.id, username: admin.username, role: admin.role || "editor" }, {
+    action: "login",
+    resource: "session",
+    resourceId: admin.id,
+    summary: "登入成功",
+    detail: { username: admin.username, role: admin.role || "editor" }
+  });
   if (wantsJson(request)) return json({ ok: true }, 200, { "set-cookie": cookie });
   return new Response(null, { status: 303, headers: { location: "/admin", "set-cookie": cookie } });
 }
 
 async function postLogout(request, env) {
   if (!sameOrigin(request)) return json({ ok: false }, 403);
+  const admin = await currentAdmin(request, env);
   const token = readCookie(request, "ng_session");
   if (token) {
     await env.DB.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(token)).run();
+  }
+  if (admin) {
+    await recordAudit(env, request, admin, {
+      action: "logout",
+      resource: "session",
+      resourceId: admin.id,
+      summary: "登出",
+      detail: { username: admin.username }
+    });
   }
   const cookie = sessionCookie("", request, 0);
   if (wantsJson(request)) return json({ ok: true }, 200, { "set-cookie": cookie });
@@ -409,7 +598,7 @@ async function adminContent(request, env, locale) {
   });
 }
 
-async function saveContent(request, env) {
+async function saveContent(request, env, admin) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false }, 400);
   const locale = parsed.value.locale;
@@ -434,6 +623,13 @@ async function saveContent(request, env) {
     }
   }
   if (statements.length) await env.DB.batch(statements);
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "content",
+    resourceId: locale,
+    summary: "儲存 " + locale + " 文案（" + names.length + " 個欄位）",
+    detail: { locale: locale, keys: names }
+  });
   return json({ ok: true });
 }
 
@@ -444,7 +640,7 @@ async function listUsers(env) {
   return (result.results || []).map(mapUser);
 }
 
-async function createUser(request, env) {
+async function createUser(request, env, admin) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false }, 400);
   const username = cleanText(parsed.value.username, 64);
@@ -461,6 +657,13 @@ async function createUser(request, env) {
     "INSERT INTO admins (username, password_hash, role, display_name, created_at) VALUES (?, ?, ?, ?, ?)"
   ).bind(username, passwordHash, role, displayName, Date.now()).run();
   const id = result.meta && result.meta.last_row_id;
+  await recordAudit(env, request, admin, {
+    action: "create",
+    resource: "user",
+    resourceId: id,
+    summary: "新增使用者 " + username + "（" + (ROLE_LABEL[role] || role) + "）",
+    detail: { username: username, role: role, displayName: displayName }
+  });
   return json({
     ok: true,
     user: mapUser({
@@ -519,6 +722,24 @@ async function updateUser(request, env, admin, userId) {
       "UPDATE admins SET username = ?, role = ?, display_name = ?, avatar_key = ? WHERE id = ?"
     ).bind(nextUsername, nextRole, nextDisplayName, nextAvatarKey, userId).run();
   }
+  const changed = [];
+  if (nextUsername !== target.username) changed.push("帳號");
+  if (nextRole !== target.role) changed.push("角色");
+  if (nextDisplayName !== (target.display_name || "")) changed.push("顯示名稱");
+  if (nextAvatarKey !== (target.avatar_key || "")) changed.push("頭像");
+  if (password) changed.push("密碼");
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "user",
+    resourceId: userId,
+    summary: "修改使用者 " + target.username + (changed.length ? "（" + changed.join("、") + "）" : ""),
+    detail: {
+      username: nextUsername,
+      role: nextRole,
+      displayName: nextDisplayName,
+      passwordChanged: !!password
+    }
+  });
   return json({
     ok: true,
     user: mapUser({
@@ -563,6 +784,22 @@ async function updateMe(request, env, admin) {
       "UPDATE admins SET display_name = ?, avatar_key = ? WHERE id = ?"
     ).bind(nextDisplayName, nextAvatarKey, admin.id).run();
   }
+
+  const changed = [];
+  if (nextDisplayName !== (target.display_name || "")) changed.push("顯示名稱");
+  if (nextAvatarKey !== (target.avatar_key || "")) changed.push("頭像");
+  if (password) changed.push("密碼");
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "profile",
+    resourceId: admin.id,
+    summary: changed.length ? "更新我的帳號：" + changed.join("、") : "更新我的帳號",
+    detail: {
+      displayName: nextDisplayName,
+      avatarChanged: nextAvatarKey !== (target.avatar_key || ""),
+      passwordChanged: !!password
+    }
+  });
 
   return json({
     ok: true,
@@ -632,6 +869,14 @@ async function uploadAvatar(request, env, admin) {
 
   await env.DB.prepare("UPDATE admins SET avatar_key = ? WHERE id = ?")
     .bind(stored.media.key, targetId).run();
+  const self = Number(targetId) === Number(admin.id);
+  await recordAudit(env, request, admin, {
+    action: self ? "upload" : "update",
+    resource: self ? "profile" : "user",
+    resourceId: target.id,
+    summary: self ? "更新自己的頭像" : "更新頭像：" + target.username,
+    detail: { username: target.username, key: stored.media.key, filename: stored.media.filename }
+  });
 
   return json({
     ok: true,
@@ -648,9 +893,11 @@ async function uploadAvatar(request, env, admin) {
   }, 201);
 }
 
-async function deleteUser(env, admin, userId) {
+async function deleteUser(request, env, admin, userId) {
   if (Number(userId) === Number(admin.id)) return json({ ok: false, error: "self" }, 400);
-  const target = await env.DB.prepare("SELECT id, role FROM admins WHERE id = ?").bind(userId).first();
+  const target = await env.DB.prepare(
+    "SELECT id, username, role, display_name FROM admins WHERE id = ?"
+  ).bind(userId).first();
   if (!target) return json({ ok: false }, 404);
   if (target.role === "admin") {
     const admins = await countAdmins(env);
@@ -658,6 +905,13 @@ async function deleteUser(env, admin, userId) {
   }
   await env.DB.prepare("DELETE FROM sessions WHERE admin_id = ?").bind(userId).run();
   await env.DB.prepare("DELETE FROM admins WHERE id = ?").bind(userId).run();
+  await recordAudit(env, request, admin, {
+    action: "delete",
+    resource: "user",
+    resourceId: userId,
+    summary: "刪除使用者 " + target.username,
+    detail: { username: target.username, role: target.role, displayName: target.display_name || "" }
+  });
   return json({ ok: true });
 }
 
@@ -687,15 +941,36 @@ async function uploadMedia(request, env, admin) {
   const form = await request.formData();
   const stored = await storeUploadedImage(env, admin, form.get("file"));
   if (stored.error) return stored.error;
+  await recordAudit(env, request, admin, {
+    action: "upload",
+    resource: "media",
+    resourceId: stored.media.id,
+    summary: "上傳圖片 " + stored.media.filename,
+    detail: {
+      key: stored.media.key,
+      filename: stored.media.filename,
+      size: stored.media.size,
+      contentType: stored.media.contentType
+    }
+  });
   return json({ ok: true, media: stored.media }, 201);
 }
 
-async function deleteMedia(env, mediaId) {
+async function deleteMedia(request, env, admin, mediaId) {
   if (!env.MEDIA) return json({ ok: false, error: "media" }, 503);
-  const row = await env.DB.prepare("SELECT id, key FROM media_assets WHERE id = ?").bind(mediaId).first();
+  const row = await env.DB.prepare(
+    "SELECT id, key, filename FROM media_assets WHERE id = ?"
+  ).bind(mediaId).first();
   if (!row) return json({ ok: false }, 404);
   await env.MEDIA.delete(row.key);
   await env.DB.prepare("DELETE FROM media_assets WHERE id = ?").bind(mediaId).run();
+  await recordAudit(env, request, admin, {
+    action: "delete",
+    resource: "media",
+    resourceId: row.id,
+    summary: "刪除圖片 " + (row.filename || row.key),
+    detail: { key: row.key, filename: row.filename || "" }
+  });
   return json({ ok: true });
 }
 
@@ -762,14 +1037,22 @@ async function createPage(request, env, admin) {
     const result = await env.DB.prepare(
       "INSERT INTO cms_pages (locale, slug, title, body, cover_key, status, updated_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
     ).bind(locale, slug, title, body, coverKey, status, Date.now(), admin.id).run();
-    const page = await getPage(env, result.meta && result.meta.last_row_id);
+    const pageId = result.meta && result.meta.last_row_id;
+    await recordAudit(env, request, admin, {
+      action: "create",
+      resource: "page",
+      resourceId: pageId,
+      summary: "新增頁面：" + title,
+      detail: { locale: locale, slug: slug, title: title, status: status }
+    });
+    const page = await getPage(env, pageId);
     return json({ ok: true, page: page }, 201);
   } catch (err) {
     return json({ ok: false, error: "exists" }, 409);
   }
 }
 
-async function updatePage(request, env, pageId) {
+async function updatePage(request, env, admin, pageId) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false }, 400);
   const existing = await getPage(env, pageId);
@@ -795,13 +1078,27 @@ async function updatePage(request, env, pageId) {
   } catch (err) {
     return json({ ok: false, error: "exists" }, 409);
   }
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "page",
+    resourceId: pageId,
+    summary: "修改頁面：" + title,
+    detail: { locale: locale, slug: slug, title: title, status: status }
+  });
   return json({ ok: true, page: await getPage(env, pageId) });
 }
 
-async function deletePage(env, pageId) {
+async function deletePage(request, env, admin, pageId) {
   const existing = await getPage(env, pageId);
   if (!existing) return json({ ok: false }, 404);
   await env.DB.prepare("DELETE FROM cms_pages WHERE id = ?").bind(pageId).run();
+  await recordAudit(env, request, admin, {
+    action: "delete",
+    resource: "page",
+    resourceId: pageId,
+    summary: "刪除頁面：" + existing.title,
+    detail: { locale: existing.locale, slug: existing.slug, title: existing.title, status: existing.status }
+  });
   return json({ ok: true });
 }
 
@@ -915,7 +1212,7 @@ function normalizeMenuInput(raw, current) {
     ? (current ? (current.enabled !== 0 ? 1 : 0) : 1)
     : (flagOff(value.enabled) ? 0 : 1);
 
-  if (target === "users" || target === MENU_LOCK_TARGET) adminOnly = 1;
+  if (target === "users" || target === "audit" || target === MENU_LOCK_TARGET) adminOnly = 1;
   if (current && current.target === MENU_LOCK_TARGET) {
     if (kind !== "item" || target !== MENU_LOCK_TARGET) return { error: "locked" };
     target = MENU_LOCK_TARGET;
@@ -952,7 +1249,7 @@ async function listMenus(env, admin) {
   return menusForViewer(rows.map(mapMenu), admin.role);
 }
 
-async function createMenu(request, env) {
+async function createMenu(request, env, admin) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false }, 400);
   const rows = await allMenuRows(env);
@@ -969,6 +1266,20 @@ async function createMenu(request, env) {
     "INSERT INTO admin_menus (parent_id, label, kind, target, sort_order, admin_only, enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
   ).bind(next.parentId, next.label, next.kind, next.target, next.sortOrder, next.adminOnly, next.enabled, now, now).run();
   const id = result.meta && result.meta.last_row_id;
+  await recordAudit(env, request, admin, {
+    action: "create",
+    resource: "menu",
+    resourceId: id,
+    summary: "新增選單：" + next.label,
+    detail: {
+      label: next.label,
+      kind: next.kind,
+      target: next.target,
+      parentId: next.parentId,
+      adminOnly: !!next.adminOnly,
+      enabled: !!next.enabled
+    }
+  });
   return json({
     ok: true,
     menu: mapMenu({
@@ -986,7 +1297,7 @@ async function createMenu(request, env) {
   }, 201);
 }
 
-async function updateMenu(request, env, menuId) {
+async function updateMenu(request, env, admin, menuId) {
   const parsed = await readBody(request);
   if (parsed.error) return json({ ok: false }, 400);
   const rows = await allMenuRows(env);
@@ -1007,6 +1318,20 @@ async function updateMenu(request, env, menuId) {
   await env.DB.prepare(
     "UPDATE admin_menus SET parent_id = ?, label = ?, kind = ?, target = ?, sort_order = ?, admin_only = ?, enabled = ?, updated_at = ? WHERE id = ?"
   ).bind(next.parentId, next.label, next.kind, next.target, next.sortOrder, next.adminOnly, next.enabled, now, menuId).run();
+  await recordAudit(env, request, admin, {
+    action: "update",
+    resource: "menu",
+    resourceId: menuId,
+    summary: "修改選單：" + next.label,
+    detail: {
+      label: next.label,
+      kind: next.kind,
+      target: next.target,
+      parentId: next.parentId,
+      adminOnly: !!next.adminOnly,
+      enabled: !!next.enabled
+    }
+  });
   return json({
     ok: true,
     menu: mapMenu({
@@ -1024,15 +1349,22 @@ async function updateMenu(request, env, menuId) {
   });
 }
 
-async function deleteMenu(env, menuId) {
+async function deleteMenu(request, env, admin, menuId) {
   const row = await env.DB.prepare(
-    "SELECT id, target FROM admin_menus WHERE id = ?"
+    "SELECT id, label, kind, target FROM admin_menus WHERE id = ?"
   ).bind(menuId).first();
   if (!row) return json({ ok: false }, 404);
   if (row.target === MENU_LOCK_TARGET) return json({ ok: false, error: "locked" }, 400);
   const child = await env.DB.prepare("SELECT id FROM admin_menus WHERE parent_id = ? LIMIT 1").bind(menuId).first();
   if (child) return json({ ok: false, error: "has-children" }, 400);
   await env.DB.prepare("DELETE FROM admin_menus WHERE id = ?").bind(menuId).run();
+  await recordAudit(env, request, admin, {
+    action: "delete",
+    resource: "menu",
+    resourceId: menuId,
+    summary: "刪除選單：" + (row.label || row.target || menuId),
+    detail: { label: row.label || "", kind: row.kind || "", target: row.target || "" }
+  });
   return json({ ok: true });
 }
 
@@ -1120,6 +1452,17 @@ function adminPage() {
     "</div></div>" +
     "<p class=\"muted tiny\">左側功能選單依這裡的群組、排序與是否顯示來排列。點箭頭可展開或收合群組。「選單管理」是進入這個畫面的入口，不能刪除或停用。</p>" +
     "<div id=\"menu-list\" class=\"menu-tree\"></div></section>" +
+    "<section id=\"audit\" class=\"panel\" data-admin-only hidden>" +
+    "<div class=\"toolbar\">" +
+    "<label>搜尋<input id=\"audit-search\" type=\"search\" placeholder=\"操作者、摘要或編號\"></label>" +
+    "<label>動作<select id=\"audit-action\"><option value=\"\">全部</option><option value=\"login\">登入</option><option value=\"logout\">登出</option><option value=\"create\">新增</option><option value=\"update\">修改</option><option value=\"delete\">刪除</option><option value=\"status\">改狀態</option><option value=\"upload\">上傳</option></select></label>" +
+    "<label>對象<select id=\"audit-resource\"><option value=\"\">全部</option><option value=\"session\">登入階段</option><option value=\"enquiry\">客戶詢問</option><option value=\"content\">網站內容</option><option value=\"media\">媒體</option><option value=\"page\">動態頁面</option><option value=\"user\">使用者</option><option value=\"menu\">選單</option><option value=\"profile\">我的帳號</option></select></label>" +
+    "<label>每頁<select id=\"audit-page-size\"><option value=\"10\">10</option><option value=\"20\" selected>20</option><option value=\"50\">50</option><option value=\"100\">100</option></select></label>" +
+    "<div class=\"toolbar-actions\">" +
+    "<button type=\"button\" id=\"audit-reload\" class=\"ghost\">重新載入</button>" +
+    "</div></div>" +
+    "<p class=\"muted tiny\">這裡只顯示寫入與登入登出，不能修改或刪除。點一列可看較詳細的內容。</p>" +
+    "<div id=\"audit-list\"></div><div id=\"audit-pager\" class=\"pager\"></div></section>" +
     "</main></div>" +
     "<div id=\"modal\" class=\"modal\" hidden><div class=\"modal-card\" role=\"dialog\" aria-modal=\"true\"><div class=\"modal-head\"><h2 id=\"modal-title\">編輯</h2><button type=\"button\" id=\"modal-close\" class=\"ghost\">關閉</button></div><div id=\"modal-body\"></div><div class=\"modal-actions\"><button type=\"button\" id=\"modal-cancel\" class=\"ghost\">取消</button><button type=\"button\" id=\"modal-save\" class=\"button\">儲存</button></div><p id=\"modal-status\" class=\"form-status\" role=\"status\"></p></div></div>" +
     "<script src=\"/assets/admin.js\" defer></script></body></html>";
@@ -1150,7 +1493,7 @@ export default {
         if (admin) return Response.redirect(new URL("/admin", request.url), 303);
         return html(loginPage(""));
       }
-      const adminPanelMatch = path.match(/^\/admin(?:\/(enquiries|content|media|pages|users|menus))?$/);
+      const adminPanelMatch = path.match(/^\/admin(?:\/(enquiries|content|media|pages|users|menus|audit))?$/);
       if (adminPanelMatch && request.method === "GET") {
         const admin = await currentAdmin(request, env);
         if (!admin) return Response.redirect(new URL("/admin/login", request.url), 303);
@@ -1172,6 +1515,11 @@ export default {
         if (request.method === "POST" && path === "/api/admin/avatar") {
           return uploadAvatar(request, env, admin);
         }
+        if (request.method === "GET" && path === "/api/admin/audit") {
+          const roleGate = requireRole(admin, "admin");
+          if (roleGate.error) return roleGate.error;
+          return listAudit(env, url);
+        }
 
         if (request.method === "GET" && path === "/api/admin/enquiries") {
           const status = url.searchParams.get("status") || "";
@@ -1179,30 +1527,55 @@ export default {
           return json({ enquiries: await listEnquiries(env, status) });
         }
         if (request.method === "POST" && path === "/api/admin/enquiries") {
-          return createAdminEnquiry(request, env);
+          return createAdminEnquiry(request, env, admin);
         }
         const enquiryMatch = path.match(/^\/api\/admin\/enquiries\/(\d+)$/);
         if (enquiryMatch && request.method === "PUT") {
-          return putAdminEnquiry(request, env, Number(enquiryMatch[1]));
+          return putAdminEnquiry(request, env, admin, Number(enquiryMatch[1]));
         }
         if (enquiryMatch && request.method === "PATCH") {
           const parsed = await readBody(request);
           const status = parsed.value && parsed.value.status;
           if (!STATUSES.has(status)) return json({ ok: false }, 400);
-          const existing = await env.DB.prepare("SELECT id FROM enquiries WHERE id = ?").bind(Number(enquiryMatch[1])).first();
+          const enquiryId = Number(enquiryMatch[1]);
+          const existing = await env.DB.prepare(
+            "SELECT id, first_name, last_name, company, status FROM enquiries WHERE id = ?"
+          ).bind(enquiryId).first();
           if (!existing) return json({ ok: false, error: "not-found" }, 404);
-          await env.DB.prepare("UPDATE enquiries SET status = ? WHERE id = ?").bind(status, Number(enquiryMatch[1])).run();
+          await env.DB.prepare("UPDATE enquiries SET status = ? WHERE id = ?").bind(status, enquiryId).run();
+          const fromLabel = ENQUIRY_STATUS_LABEL[existing.status] || existing.status;
+          const toLabel = ENQUIRY_STATUS_LABEL[status] || status;
+          await recordAudit(env, request, admin, {
+            action: "status",
+            resource: "enquiry",
+            resourceId: enquiryId,
+            summary: "詢問「" + personLabel(existing) + "」狀態從" + fromLabel + "改成" + toLabel,
+            detail: { from: existing.status, to: status, name: personLabel(existing) }
+          });
           return json({ ok: true });
         }
         if (enquiryMatch && request.method === "DELETE") {
-          await env.DB.prepare("DELETE FROM enquiries WHERE id = ?").bind(Number(enquiryMatch[1])).run();
+          const enquiryId = Number(enquiryMatch[1]);
+          const existing = await env.DB.prepare(
+            "SELECT id, first_name, last_name, company, status FROM enquiries WHERE id = ?"
+          ).bind(enquiryId).first();
+          await env.DB.prepare("DELETE FROM enquiries WHERE id = ?").bind(enquiryId).run();
+          if (existing) {
+            await recordAudit(env, request, admin, {
+              action: "delete",
+              resource: "enquiry",
+              resourceId: enquiryId,
+              summary: "刪除詢問：" + personLabel(existing),
+              detail: { name: personLabel(existing), status: existing.status }
+            });
+          }
           return json({ ok: true });
         }
 
         if (request.method === "GET" && path === "/api/admin/content") {
           return adminContent(request, env, url.searchParams.get("locale") || "zh-tw");
         }
-        if (request.method === "PUT" && path === "/api/admin/content") return saveContent(request, env);
+        if (request.method === "PUT" && path === "/api/admin/content") return saveContent(request, env, admin);
 
         if (request.method === "GET" && path === "/api/admin/media") {
           return json({ media: await listMedia(env) });
@@ -1212,7 +1585,7 @@ export default {
         }
         const mediaMatch = path.match(/^\/api\/admin\/media\/(\d+)$/);
         if (mediaMatch && request.method === "DELETE") {
-          return deleteMedia(env, Number(mediaMatch[1]));
+          return deleteMedia(request, env, admin, Number(mediaMatch[1]));
         }
 
         if (request.method === "GET" && path === "/api/admin/pages") {
@@ -1228,10 +1601,10 @@ export default {
           return json({ page: page });
         }
         if (pageMatch && request.method === "PUT") {
-          return updatePage(request, env, Number(pageMatch[1]));
+          return updatePage(request, env, admin, Number(pageMatch[1]));
         }
         if (pageMatch && request.method === "DELETE") {
-          return deletePage(env, Number(pageMatch[1]));
+          return deletePage(request, env, admin, Number(pageMatch[1]));
         }
 
         if (request.method === "GET" && path === "/api/admin/menus") {
@@ -1241,14 +1614,14 @@ export default {
           const roleGate = requireRole(admin, "admin");
           if (roleGate.error) return roleGate.error;
           if (request.method === "POST" && path === "/api/admin/menus") {
-            return createMenu(request, env);
+            return createMenu(request, env, admin);
           }
           const menuMatch = path.match(/^\/api\/admin\/menus\/(\d+)$/);
           if (menuMatch && request.method === "PATCH") {
-            return updateMenu(request, env, Number(menuMatch[1]));
+            return updateMenu(request, env, admin, Number(menuMatch[1]));
           }
           if (menuMatch && request.method === "DELETE") {
-            return deleteMenu(env, Number(menuMatch[1]));
+            return deleteMenu(request, env, admin, Number(menuMatch[1]));
           }
         }
 
@@ -1259,14 +1632,14 @@ export default {
             return json({ users: await listUsers(env) });
           }
           if (request.method === "POST" && path === "/api/admin/users") {
-            return createUser(request, env);
+            return createUser(request, env, admin);
           }
           const userMatch = path.match(/^\/api\/admin\/users\/(\d+)$/);
           if (userMatch && request.method === "PATCH") {
             return updateUser(request, env, admin, Number(userMatch[1]));
           }
           if (userMatch && request.method === "DELETE") {
-            return deleteUser(env, admin, Number(userMatch[1]));
+            return deleteUser(request, env, admin, Number(userMatch[1]));
           }
         }
 
